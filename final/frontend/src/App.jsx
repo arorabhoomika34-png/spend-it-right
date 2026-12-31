@@ -146,100 +146,96 @@ export default function App() {
               <div><dt>Content match</dt><dd>{plan.creators.filter((c) => c.content_match === "High").length} high</dd><small>{plan.creators.filter((c) => c.content_match === "Medium").length} medium</small></div>
             </dl>
 
-            <div className="decision-grid">
-              <section className="portfolio-pane">
-                <div className="section-heading">
-                  <div>
-                    <p className="eyebrow">Recommended portfolio</p>
-                    <h2>{plan.creators_selected} creators selected</h2>
-                  </div>
-                  <span className="portfolio-note">{inr(plan.total_spend)} allocated</span>
+            <section className="portfolio-pane full">
+              <div className="section-heading">
+                <div>
+                  <p className="eyebrow">Recommended portfolio</p>
+                  <h2>{plan.creators_selected} creators selected</h2>
                 </div>
+                <span className="portfolio-note">{inr(plan.total_spend)} allocated</span>
+              </div>
 
-                {plan.creators.length === 0 && <p className="card">{plan.warnings[0]}</p>}
-                <div className="creators compact">
-                  {plan.creators.map((c) => (
-                    <CreatorCard key={c.alias} creator={c} scale={scale} active={focus === c.alias} isNew={changes?.added.includes(c.alias)}
-                      compared={compare.includes(c.alias)} onOpen={setOpen} onCompare={toggleCompare} />
-                  ))}
-                </div>
+              {plan.creators.length === 0 && <p className="card">{plan.warnings[0]}</p>}
+              <div className="creators compact">
+                {plan.creators.map((c) => (
+                  <CreatorCard key={c.alias} creator={c} scale={scale} active={focus === c.alias} isNew={changes?.added.includes(c.alias)}
+                    compared={compare.includes(c.alias)} onOpen={setOpen} onCompare={toggleCompare} />
+                ))}
+              </div>
 
-                {compared.length === 2 && (
-                  <section className="card comparison-card">
-                    <div className="section-heading"><div><p className="eyebrow">Decision check</p><h2>Side by side</h2></div></div>
-                    <table>
-                      <thead><tr><th />{compared.map((c) => <th key={c.alias}>{c.alias}</th>)}</tr></thead>
-                      <tbody>
-                        {[["Expected views", (c) => views(c.expected_views)], ["Low end", (c) => views(c.views_low_80)],
-                          ["Simulated fee", (c) => inr(c.simulated_price)], ["Views per ₹1,000", (c) => Math.round((c.expected_views / c.simulated_price) * 1000).toLocaleString("en-IN")],
-                          ["Content match", (c) => c.content_match], ["Review risk", (c) => c.review_risk]].map(([label, get]) => (
-                          <tr key={label}><th>{label}</th>{compared.map((c) => <td key={c.alias}>{get(c)}</td>)}</tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </section>
-                )}
-              </section>
-
-              <aside className="intelligence-rail">
-                <div className="rail-stack">
-                  <TrendPanel trend={plan.trend_scout} disagreements={plan.disagreements} />
-
-                  {plan.given_up.length > 0 && (
-                    <details className="card compact-detail">
-                      <summary>What was given up <span>{plan.given_up.length}</span></summary>
-                      <ul className="given">
-                        {plan.given_up.slice(0, 4).map((c) => (
-                          <li key={c.alias}>
-                            <div><b>{c.alias}</b><p className="muted">{views(c.expected_views)} · {inr(c.simulated_price)}</p></div>
-                            <button className="link" onClick={() => setOpen(c)}>Evidence</button>
-                          </li>
-                        ))}
-                      </ul>
-                    </details>
-                  )}
-
-                  <details className="card compact-detail">
-                    <summary>What could prove this wrong <span>{plan.warnings.length}</span></summary>
-                    <ul className="plain">{plan.warnings.map((w) => <li key={w}>{w}</li>)}</ul>
-                  </details>
-
-                  {plan.creators.length > 0 && (
-                    <section className="card approve compact-approve">
-                      {approval === "approved" ? (
-                        <>
-                          <p><Check size={18} /><b>Plan approved.</b> {inr(plan.total_spend)} across {plan.creators_selected} creators.</p>
-                          <button className="secondary" onClick={() => download(plan)}><Download size={15} />Download CSV</button>
-                        </>
-                      ) : approval === "confirm" ? (
-                        <>
-                          <p>Approve {inr(plan.total_spend)} across {plan.creators_selected} creators? Check any manual-review flags first.</p>
-                          <div className="row">
-                            <button className="primary" onClick={() => setApproval("approved")}>Confirm</button>
-                            <button className="secondary" onClick={() => setApproval(null)}>Keep editing</button>
-                          </div>
-                        </>
-                      ) : (
-                        <>
-                          <div><p className="eyebrow">Decision ready</p><p>Happy with this mix?</p></div>
-                          <button className="primary" onClick={() => setApproval("confirm")}>Approve plan</button>
-                        </>
-                      )}
-                    </section>
-                  )}
-                </div>
-
-                <section className={`copilot embedded ${chatOpen ? "open" : ""}`} aria-label="Campaign Copilot">
-                  <header>
-                    <div><p className="eyebrow">Challenge the plan</p><h2>Ask the Copilot</h2></div>
-                    <button className="icon-button mobile-only" onClick={() => setChatOpen(false)} aria-label="Close Copilot"><X size={18} /></button>
-                  </header>
-                  <Copilot messages={messages} busy={busy} onAsk={ask} />
+              {compared.length === 2 && (
+                <section className="card comparison-card">
+                  <div className="section-heading"><div><p className="eyebrow">Decision check</p><h2>Side by side</h2></div></div>
+                  <table>
+                    <thead><tr><th />{compared.map((c) => <th key={c.alias}>{c.alias}</th>)}</tr></thead>
+                    <tbody>
+                      {[["Expected views", (c) => views(c.expected_views)], ["Low end", (c) => views(c.views_low_80)],
+                        ["Simulated fee", (c) => inr(c.simulated_price)], ["Views per ₹1,000", (c) => Math.round((c.expected_views / c.simulated_price) * 1000).toLocaleString("en-IN")],
+                        ["Content match", (c) => c.content_match], ["Review risk", (c) => c.review_risk]].map(([label, get]) => (
+                        <tr key={label}><th>{label}</th>{compared.map((c) => <td key={c.alias}>{get(c)}</td>)}</tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </section>
-              </aside>
-            </div>
-          </div>
+              )}
+            </section>
 
+            <section className="intelligence-strip">
+              <div className="trend-wide">
+                <TrendPanel trend={plan.trend_scout} disagreements={plan.disagreements} />
+              </div>
+
+              {plan.given_up.length > 0 && (
+                <details className="card compact-detail">
+                  <summary>What was given up <span>{plan.given_up.length}</span></summary>
+                  <ul className="given">
+                    {plan.given_up.slice(0, 4).map((c) => (
+                      <li key={c.alias}>
+                        <div><b>{c.alias}</b><p className="muted">{views(c.expected_views)} · {inr(c.simulated_price)}</p></div>
+                        <button className="link" onClick={() => setOpen(c)}>Evidence</button>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+
+              <details className="card compact-detail">
+                <summary>What could prove this wrong <span>{plan.warnings.length}</span></summary>
+                <ul className="plain">{plan.warnings.map((w) => <li key={w}>{w}</li>)}</ul>
+              </details>
+
+              {plan.creators.length > 0 && (
+                <section className="card approve compact-approve">
+                  {approval === "approved" ? (
+                    <>
+                      <p><Check size={18} /><b>Plan approved.</b> {inr(plan.total_spend)} across {plan.creators_selected} creators.</p>
+                      <button className="secondary" onClick={() => download(plan)}><Download size={15} />Download CSV</button>
+                    </>
+                  ) : approval === "confirm" ? (
+                    <>
+                      <p>Approve {inr(plan.total_spend)} across {plan.creators_selected} creators? Check any manual-review flags first.</p>
+                      <div className="row">
+                        <button className="primary" onClick={() => setApproval("approved")}>Confirm</button>
+                        <button className="secondary" onClick={() => setApproval(null)}>Keep editing</button>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div><p className="eyebrow">Decision ready</p><p>Happy with this mix?</p></div>
+                      <button className="primary" onClick={() => setApproval("confirm")}>Approve plan</button>
+                    </>
+                  )}
+                </section>
+              )}
+            </section>
+
+            <section className={`copilot copilot-dock ${chatOpen ? "open" : ""}`} aria-label="Campaign Copilot">
+              <header>
+                <div><p className="eyebrow">Challenge the plan</p><h2>Ask the Copilot</h2></div>
+                <button className="icon-button mobile-only" onClick={() => setChatOpen(false)} aria-label="Close Copilot"><X size={18} /></button>
+              </header>
+              <Copilot messages={messages} busy={busy} onAsk={ask} />
+            </section>
           {!chatOpen && <button className="fab mobile-only" onClick={() => setChatOpen(true)}><MessageCircle size={18} />Ask the Copilot</button>}
         </main>
       )}
