@@ -1,54 +1,239 @@
-import { useState } from "react";
-import { Sparkles, TrendingUp, ShieldCheck, BrainCircuit, ArrowRight, IndianRupee, Users, Eye, Wallet, RefreshCw, CheckCircle2, AlertCircle, Target, ChevronDown, Send, MessageCircle, SlidersHorizontal, Info, X, Zap, Shield, Rocket, BarChart3 } from "lucide-react";
-import "./App.css";
+import { useCallback, useEffect, useState } from "react";
+import { Check, Download, Info, MessageCircle, RefreshCw, X } from "lucide-react";
+import { api, inr, views, PREFERENCES } from "./api";
+import { Copilot, CreatorCard, Drawer, Evidence, TrendPanel, Tween, Validation } from "./components";
 
-const API_URL = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
-const formatINR=v=>new Intl.NumberFormat("en-IN",{style:"currency",currency:"INR",maximumFractionDigits:0}).format(v||0);
-const compact=v=>new Intl.NumberFormat("en-IN",{notation:"compact",maximumFractionDigits:1}).format(v||0);
+const EXAMPLES = [
+  ["Sunscreen launch", "Launch a sunscreen for college students with a ₹10 lakh budget. Keep the plan conservative."],
+  ["Mobile game", "Promote a mobile gaming product with ₹8 lakh. Maximize reach."],
+  ["No budget yet", "We are launching a laptop for students."],
+];
+const GREETING = { role: "assistant", text: "Here's a first plan. Challenge it: ask why, why not, or change the budget. Every figure comes from the model, the data or you." };
 
-function Metric({icon:Icon,label,value,detail,tone}){return <div className={`metric-card ${tone}`}><div className="metric-top"><span>{label}</span><div className="metric-icon"><Icon size={18}/></div></div><div className="metric-value">{value}</div><div className="metric-detail">{detail}</div></div>}
-
-function CreatorCard({creator,index,onExplain}){
- const pos=creator.views_high_80>creator.views_low_80?Math.min(100,Math.max(0,(creator.expected_views-creator.views_low_80)/(creator.views_high_80-creator.views_low_80)*100)):50;
- return <article className="creator-card"><div className="creator-rank">{String(index+1).padStart(2,"0")}</div><div className="creator-main">
-  <div className="creator-header"><div><div className="creator-category">{creator.category}</div><h3>{creator.creator_name}</h3><div className="channel-id">{creator.channel_id}</div></div><div className="creator-badges"><span className={`badge fit-${creator.brand_fit.toLowerCase()}`}><Target size={13}/>{creator.brand_fit} fit</span><span className={`badge risk-${creator.review_risk.toLowerCase()}`}><ShieldCheck size={13}/>{creator.review_risk} risk</span></div></div>
-  <div className="creator-numbers"><div><span className="number-label">Expected views</span><strong>{compact(creator.expected_views)}</strong></div><div><span className="number-label">Simulated fee</span><strong>{formatINR(creator.simulated_price)}</strong></div><div><span className="number-label">Brand-fit percentile</span><strong>{creator.fit_percentile}%</strong></div></div>
-  <div className="range-section"><div className="range-heading"><span>Creator-level 80% prediction range</span><span>{compact(creator.views_low_80)} – {compact(creator.views_high_80)}</span></div><div className="range-track"><div className="range-marker" style={{left:`${pos}%`}}/></div><div className="range-scale"><span>{compact(creator.views_low_80)}</span><span>Expected {compact(creator.expected_views)}</span><span>{compact(creator.views_high_80)}</span></div></div>
-  <div className="creator-footer"><div className="auditor-note"><CheckCircle2 size={16}/>{creator.auditor_decision}</div><button className="text-button" onClick={()=>onExplain(creator)}>Why this creator?<ArrowRight size={15}/></button></div>
- </div></article>
+function download(plan) {
+  const rows = [["Creator", "Category", "Simulated fee (INR)", "Expected views", "Low (80%)", "High (80%)", "Content match", "Review risk"],
+    ...plan.creators.map((c) => [c.alias, c.category, c.simulated_price, c.expected_views, c.views_low_80, c.views_high_80, c.content_match, c.review_risk])];
+  const csv = rows.map((r) => r.map((v) => `"${v}"`).join(",")).join("\n");
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+  link.download = "approved-plan.csv";
+  link.click();
+  URL.revokeObjectURL(link.href);
 }
 
-function App(){
- const [goal,setGoal]=useState("Launch sunscreen for college students"); const [budget,setBudget]=useState(1000000); const [maxCreators,setMaxCreators]=useState(8); const [preference,setPreference]=useState("balanced");
- const [plan,setPlan]=useState(null); const [loading,setLoading]=useState(false); const [error,setError]=useState(""); const [selectedCreator,setSelectedCreator]=useState(null); const [showMethod,setShowMethod]=useState(false); const [modelInfo,setModelInfo]=useState(null);
- const [chat,setChat]=useState([{role:"assistant",text:"Ask me anything about the current campaign. I can explain creators, change the budget, make the plan safer, prioritize reach or fit, and explain trend signals."}]); const [message,setMessage]=useState(""); const [chatLoading,setChatLoading]=useState(false);
+export default function App() {
+  const [brief, setBrief] = useState("");
+  const [question, setQuestion] = useState(null);
+  const [plan, setPlan] = useState(null);
+  const [previous, setPrevious] = useState(null);
+  const [changes, setChanges] = useState(null);
+  const [messages, setMessages] = useState([GREETING]);
+  const [planning, setPlanning] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [info, setInfo] = useState(null);
+  const [open, setOpen] = useState(null);
+  const [showValidation, setShowValidation] = useState(false);
+  const [compare, setCompare] = useState([]);
+  const [focus, setFocus] = useState(null);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [approval, setApproval] = useState(null); // null | "confirm" | "approved"
 
- const buildPlan=async(nextBudget=budget,nextGoal=goal,nextPref=preference)=>{if(!nextGoal.trim()){setError("Tell us what you're launching first.");return;} setLoading(true);setError("");try{const r=await fetch(`${API_URL}/campaign/plan`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({goal:nextGoal,budget:Number(nextBudget),max_creators:Number(maxCreators),preference:nextPref})});if(!r.ok)throw new Error();const d=await r.json();setPlan(d);setBudget(Number(nextBudget));setPreference(d.preference||nextPref);setTimeout(()=>document.getElementById("campaign-results")?.scrollIntoView({behavior:"smooth"}),80)}catch{setError("Could not reach the campaign backend. Make sure FastAPI is running.")}finally{setLoading(false)}};
- const askCopilot=async(text=message)=>{const q=text.trim();if(!q||!plan)return;setChat(c=>[...c,{role:"user",text:q}]);setMessage("");setChatLoading(true);try{const r=await fetch(`${API_URL}/copilot`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({message:q,goal:plan.campaign_goal,budget:plan.budget,max_creators:maxCreators,preference:plan.preference||preference})});if(!r.ok)throw new Error();const d=await r.json();setChat(c=>[...c,{role:"assistant",text:d.reply}]);if(d.updated_plan){setPlan(d.updated_plan);setBudget(d.updated_plan.budget);setPreference(d.updated_plan.preference||d.preference)}}catch{setChat(c=>[...c,{role:"assistant",text:"I couldn't reach the Copilot backend. Your campaign plan is still safe—please check the API server."}])}finally{setChatLoading(false)}};
- const openMethod=async()=>{setShowMethod(true);if(!modelInfo){try{const r=await fetch(`${API_URL}/model-info`);setModelInfo(await r.json())}catch{}}};
- const quick=[{label:"Make it safer",icon:Shield,q:"Give me a safer plan"},{label:"Maximize reach",icon:Rocket,q:"Prioritize reach and maximize expected views"},{label:"Prioritize fit",icon:Target,q:"Prioritize strong brand fit"},{label:"Explain the trend",icon:TrendingUp,q:"Explain the strongest trend signal"}];
- const trend=plan?.trend_scout?.signals?.[0]; const strong=plan?.creators?.filter(c=>c.brand_fit==="Strong").length||0; const lowrisk=plan?.creators?.filter(c=>c.review_risk==="Low").length||0;
- return <div className="app-shell">
-  <header className="topbar"><a className="brand" href="#planner"><span className="brand-mark"><Sparkles size={18}/></span><span>Spend It <strong>Right</strong></span></a><nav><a href="#planner">Planner</a><a href="#campaign-results">Portfolio</a><a href="#copilot">Copilot</a></nav><button className="method-link" onClick={openMethod}><Info size={15}/>Model validation</button></header>
-  <main>
-   <section className="hero" id="planner"><div className="hero-copy"><div className="eyebrow"><Sparkles size={14}/>AI-native creator planning</div><h1>Spend creator budgets <span>with confidence.</span></h1><p className="hero-description">Turn a campaign brief into a budget-aware creator portfolio. Trend Scout, Influencer Intel and Campaign Auditor work together—and you can challenge every recommendation.</p><div className="hero-proof"><div><strong>3</strong><span>specialist agents</span></div><div className="proof-divider"/><div><strong>482</strong><span>creator candidates</span></div><div className="proof-divider"/><div><strong>Live</strong><span>replanning & explanations</span></div></div></div>
-    <div className="planner-card"><div className="planner-heading"><div><span className="section-kicker">New campaign</span><h2>What are you launching?</h2></div><div className="planner-spark"><Sparkles size={20}/></div></div><label className="field-label">Campaign goal</label><textarea value={goal} onChange={e=>setGoal(e.target.value)} rows={4}/><div className="form-row"><div className="field-group"><label className="field-label">Campaign budget</label><div className="input-with-icon"><IndianRupee size={17}/><input type="number" min="10000" step="10000" value={budget} onChange={e=>setBudget(Number(e.target.value))}/></div><span className="field-help">{formatINR(budget)}</span></div><div className="field-group"><label className="field-label">Max creators</label><div className="select-wrap"><Users size={17}/><select value={maxCreators} onChange={e=>setMaxCreators(Number(e.target.value))}>{[3,4,5,6,7,8,10,12].map(n=><option key={n} value={n}>{n} creators</option>)}</select><ChevronDown size={15}/></div></div></div>
-    <div className="preference-row"><button title="Balance reach, fit, downside and price" className={preference==="balanced"?"active":""} onClick={()=>setPreference("balanced")}><SlidersHorizontal size={14}/>Balanced</button><button title="Low-risk creators with stronger downside protection" className={preference==="safer"?"active":""} onClick={()=>setPreference("safer")}><Shield size={14}/>Safer</button><button title="Prioritize expected reach per rupee" className={preference==="reach"?"active":""} onClick={()=>setPreference("reach")}><Rocket size={14}/>Reach-first</button><button title="Only strong-fit creators are eligible" className={preference==="fit"?"active":""} onClick={()=>setPreference("fit")}><Target size={14}/>Fit-first</button></div>
-    {error&&<div className="error-message"><AlertCircle size={17}/>{error}</div>}<button className="primary-button" onClick={()=>buildPlan()} disabled={loading}>{loading?<><RefreshCw className="spin" size={18}/>Three agents are analyzing...</>:<><Sparkles size={18}/>Build my campaign plan<ArrowRight size={17}/></>}</button><p className="simulation-note">Creator fees are simulated for this prototype.</p></div></section>
-   {loading&&<section className="analysis-panel"><span className="section-kicker">Multi-agent analysis</span><h2>Your campaign team is working.</h2><div className="agent-grid"><div className="agent-status coral active"><TrendingUp/><div><b>Trend Scout</b><small>Forecasting topic momentum</small></div></div><div className="agent-status plum active"><BrainCircuit/><div><b>Influencer Intel</b><small>Estimating future performance</small></div></div><div className="agent-status emerald active"><ShieldCheck/><div><b>Campaign Auditor</b><small>Checking fit & review signals</small></div></div><div className="agent-status gold active"><Zap/><div><b>Decision Engine</b><small>Allocating the budget</small></div></div></div></section>}
-   {plan&&!loading&&<section className="results-section" id="campaign-results"><div className="results-heading"><div><span className="section-kicker">Recommended campaign · {plan.preference}</span><h2>Your budget, allocated with intent.</h2><p>Built for: <strong>{plan.campaign_goal}</strong></p></div><button className="secondary-button" onClick={()=>askCopilot("Cut my budget to 6 lakh")}><RefreshCw size={16}/>Replan at ₹6L</button></div>
-    <div className="metrics-grid"><Metric icon={Wallet} label="Allocated" value={formatINR(plan.total_spend)} detail={`${formatINR(plan.budget_remaining)} unallocated`} tone="coral"/><Metric icon={Eye} label="Expected views" value={compact(plan.expected_total_views)} detail="Model-estimated campaign reach" tone="plum"/><Metric icon={Users} label="Creators" value={plan.creators_selected} detail={`${strong} strong-fit · ${lowrisk} low-risk`} tone="emerald"/><Metric icon={Target} label="Budget utilization" value={`${((plan.total_spend/plan.budget)*100).toFixed(1)}%`} detail="Campaign-adjusted allocation" tone="gold"/></div>
-    <div className="signal-ribbon"><div className="signal-icon"><TrendingUp/></div><div><span>Trend Scout signal</span><strong>{trend?`${trend.topic} · ${trend.direction}`:"Limited trend evidence"}</strong></div>{trend&&<div className="signal-stats"><span>{trend.current_share}% current</span><ArrowRight size={14}/><span>{trend.forecast_share}% forecast</span><b className={trend.change_pp>=0?"positive":"negative"}>{trend.change_pp>=0?"+":""}{trend.change_pp} pp</b></div>}</div>
-    <div className="recommendation-layout"><div className="creator-list"><div className="list-heading"><div><span className="section-kicker">Creator portfolio</span><h2>Who we'd back</h2></div><span className="list-count">{plan.creators.length} selected</span></div>{plan.creators.map((c,i)=><CreatorCard key={c.channel_id} creator={c} index={i} onExplain={setSelectedCreator}/>)}</div>
-     <aside className="insight-sidebar"><div className="insight-card intro-card"><span className="section-kicker">Why this portfolio?</span><h3>{strong} strong-fit creators, within budget.</h3><p>{plan.creators_selected} creators use <strong>{formatINR(plan.total_spend)}</strong> while targeting <strong>{compact(plan.expected_total_views)} expected views</strong>.</p><div className="confidence-row"><ShieldCheck size={17}/>High-review-risk creators are held out of automatic selection.</div></div>
-      <div className="agent-insight-card plum"><div className="insight-icon"><BrainCircuit/></div><div><span>Influencer Intel</span><h3>{compact(plan.expected_total_views)} expected views</h3><p>Team-trained future-performance model with creator-level uncertainty ranges.</p></div></div>
-      <div className="agent-insight-card emerald"><div className="insight-icon"><ShieldCheck/></div><div><span>Campaign Auditor</span><h3>{strong} strong-fit · {lowrisk} low-risk</h3><p>Fit is recalculated from the campaign brief; unusual history is treated as a review signal, not an accusation.</p></div></div>
-      <div className="copilot-card" id="copilot"><div className="copilot-title"><div><MessageCircle size={18}/><span>Ask the Copilot</span></div><span className="live-pill">Grounded</span></div><div className="chat-window">{chat.slice(-6).map((m,i)=><div key={i} className={`chat-bubble ${m.role}`}>{m.text}</div>)}{chatLoading&&<div className="chat-bubble assistant typing">Thinking with campaign data…</div>}</div><div className="quick-actions">{quick.map(({label,icon:Icon,q})=><button key={label} onClick={()=>askCopilot(q)}><Icon size={13}/>{label}</button>)}</div><div className="chat-input"><input value={message} onChange={e=>setMessage(e.target.value)} onKeyDown={e=>{if(e.key==="Enter")askCopilot()}} placeholder="Ask anything about this campaign…"/><button onClick={()=>askCopilot()} disabled={!message.trim()||chatLoading}><Send size={16}/></button></div><p className="copilot-note">Answers use the current plan, model outputs and audit signals. Numerical facts are not invented.</p></div>
-     </aside></div>
-   </section>}
-   {selectedCreator&&<div className="modal-backdrop" onClick={()=>setSelectedCreator(null)}><div className="explanation-modal" onClick={e=>e.stopPropagation()}><button className="modal-close" onClick={()=>setSelectedCreator(null)}><X size={17}/></button><span className="section-kicker">Why this creator?</span><h2>{selectedCreator.creator_name}</h2><p className="modal-subtitle">Three pieces of evidence behind this recommendation.</p><div className="explanation-block plum-block"><BrainCircuit/><div><span>Influencer Intel</span><h3>{compact(selectedCreator.expected_views)} expected views</h3><p>Creator-level calibrated 80% range: <strong>{compact(selectedCreator.views_low_80)}–{compact(selectedCreator.views_high_80)}</strong>.</p></div></div><div className="explanation-block emerald-block"><ShieldCheck/><div><span>Campaign Auditor</span><h3>{selectedCreator.brand_fit} fit · {selectedCreator.review_risk} risk</h3><p>Content similarity ranks in the <strong>{selectedCreator.fit_percentile}th percentile</strong> for this campaign.</p></div></div><div className="explanation-block coral-block"><Wallet/><div><span>Decision Engine</span><h3>{formatINR(selectedCreator.simulated_price)} simulated fee</h3><p>The creator offered competitive campaign-adjusted value while fitting within the portfolio budget.</p></div></div></div></div>}
-   {showMethod&&<div className="modal-backdrop" onClick={()=>setShowMethod(false)}><div className="explanation-modal methodology-modal" onClick={e=>e.stopPropagation()}><button className="modal-close" onClick={()=>setShowMethod(false)}><X size={17}/></button><span className="section-kicker">Model validation</span><h2>Technical evidence, kept out of the decision surface.</h2><p className="modal-subtitle">These metrics validate Influencer Intel; managers primarily see expected views, uncertainty, fit and risk.</p>{modelInfo?<div className="validation-grid"><div><span>MAE</span><strong>{compact(modelInfo.mae)}</strong></div><div><span>R²</span><strong>{modelInfo.r2.toFixed(3)}</strong></div><div><span>80% coverage</span><strong>{modelInfo.coverage_80.toFixed(1)}%</strong></div><div><span>Features</span><strong>{modelInfo.features}</strong></div></div>:<p>Loading validation details…</p>}<div className="method-note"><BarChart3 size={18}/><p>Prediction ranges are calibrated per creator. The product does not present the sum of individual upper bounds as a calibrated portfolio interval.</p></div></div></div>}
-  </main><footer><div className="footer-brand"><Sparkles size={16}/>Spend It Right</div><p>Evidence-led creator planning · Prototype creator prices are simulated.</p></footer>
- </div>
+  // Also wakes a sleeping free-tier server before the manager presses the button.
+  useEffect(() => { api("/model-info").then(setInfo).catch(() => {}); }, []);
+
+  const submit = async (text = brief) => {
+    if (!text.trim()) { setError("Tell me what you're planning first."); return; }
+    setPlanning(true); setError(""); setQuestion(null);
+    try {
+      const result = await api("/campaign/from-brief", { brief: text });
+      if (result.status === "needs_info") setQuestion(result);
+      else {
+        setPlan(result.plan); setPrevious(null); setChanges(null); setMessages([GREETING]);
+        setCompare([]); setApproval(null);
+        window.scrollTo({ top: 0 });
+      }
+    } catch {
+      setError("The planning service didn't answer. It may be waking up: try again in a few seconds.");
+    } finally { setPlanning(false); }
+  };
+
+  const ask = async (text) => {
+    setBusy(true); setOpen(null);
+    setMessages((m) => [...m, { role: "user", text }]);
+    try {
+      const r = await api("/copilot", { message: text, state: plan.state, previous });
+      setMessages((m) => [...m, { role: "assistant", text: r.reply }]);
+      if (r.plan) { setPrevious(plan.state); setPlan(r.plan); setChanges(r.changes); setApproval(null); setCompare([]); }
+      if (r.compare) setCompare(r.compare);
+      if (r.action === "approve") setApproval("confirm");
+      setFocus(r.focus || null);
+    } catch {
+      setMessages((m) => [...m, { role: "assistant", text: "I couldn't reach the planning service. Your plan is unchanged." }]);
+    } finally { setBusy(false); }
+  };
+
+  const toggleCompare = (alias) => setCompare((c) => (c.includes(alias) ? c.filter((a) => a !== alias) : [...c.slice(-1), alias]));
+  const closeDrawer = useCallback(() => { setOpen(null); setShowValidation(false); }, []);
+
+  const everyone = plan ? [...plan.creators, ...plan.given_up] : [];
+  const scale = everyone.length
+    ? [Math.min(...everyone.map((c) => c.views_low_80)), Math.max(...everyone.map((c) => c.views_high_80))] : [1, 10];
+  const compared = compare.map((a) => everyone.find((c) => c.alias === a)).filter(Boolean);
+
+  return (
+    <>
+      <header className="topbar">
+        <span className="brand">Spend It <b>Right</b></span>
+        <div className="row">
+          {plan && <button className="secondary" aria-label="New brief" onClick={() => { setPlan(null); setQuestion(null); }}><RefreshCw size={15} /><span>New brief</span></button>}
+          <button className="secondary" onClick={() => setShowValidation(true)}><Info size={15} />Validation</button>
+        </div>
+      </header>
+
+      {!plan && (
+        <main className="landing">
+          <h1>What are you planning?</h1>
+          <p className="lead">Say it in a sentence. Get a creator budget you can question, change and approve.</p>
+          <div className="card brief">
+            <textarea value={brief} onChange={(e) => setBrief(e.target.value)} rows={3} aria-label="Campaign brief"
+              placeholder="Launch a sunscreen for college students with ₹10 lakh. Keep it conservative."
+              onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } }} />
+            <button className="primary" disabled={planning} onClick={() => submit()}>
+              {planning ? <><RefreshCw size={17} className="spin" />Building your plan…</> : "Plan this campaign"}
+            </button>
+          </div>
+          {question && (
+            <div className="bubble assistant ask">
+              <p>{question.question}</p>
+              <div className="quick">
+                {question.options.map((o) => (
+                  <button key={o} onClick={() => { const next = `${brief}${question.append}${o}.`; setBrief(next); submit(next); }}>{o}</button>
+                ))}
+              </div>
+            </div>
+          )}
+          {error && <p className="error" role="alert">{error}</p>}
+          <div className="quick examples">{EXAMPLES.map(([label, text]) => <button key={label} onClick={() => { setBrief(text); setQuestion(null); }}>{label}</button>)}</div>
+          <ul className="proof">
+            <li><b>{info ? `${info.improvement_pct}% lower error` : "Trained model"}</b>than the baseline, tested on later posts</li>
+            <li><b>Three agents</b>trends, performance and content audit</li>
+            <li><b>Private</b>creator names hidden; fees are simulated</li>
+          </ul>
+        </main>
+      )}
+
+      {plan && (
+        <main className="workspace">
+          <div className="results" key={JSON.stringify(plan.state)}>
+            <div>
+              <p className="muted">{PREFERENCES[plan.state.preference]} plan · {inr(plan.budget)} · data as of {plan.data_as_of}</p>
+              <h1>{plan.state.goal}</h1>
+            </div>
+            {changes && (
+              <div className="changes" role="status">
+                <b>Plan updated.</b> Expected views {changes.views_delta >= 0 ? "+" : "−"}{views(Math.abs(changes.views_delta))},
+                spend {changes.spend_delta >= 0 ? "+" : "−"}{inr(Math.abs(changes.spend_delta))}.
+                {changes.added.length > 0 && ` Added ${changes.added.join(", ")}.`}
+                {changes.removed.length > 0 && ` Removed ${changes.removed.join(", ")}.`}
+                <button className="icon-button" onClick={() => setChanges(null)} aria-label="Dismiss"><X size={15} /></button>
+              </div>
+            )}
+            <dl className="stats">
+              <div><dt>Allocated</dt><dd><Tween value={plan.total_spend} format={inr} /></dd><small>{inr(plan.budget_remaining)} unallocated</small></div>
+              <div><dt>Expected views</dt><dd><Tween value={plan.expected_total_views} format={views} /></dd><small>Creator estimates added up</small></div>
+              <div><dt>Creators</dt><dd>{plan.creators_selected}</dd><small>{plan.creators.filter((c) => c.review_risk === "Low").length} low review risk</small></div>
+              <div><dt>Content match</dt><dd>{plan.creators.filter((c) => c.content_match === "High").length} high</dd><small>{plan.creators.filter((c) => c.content_match === "Medium").length} medium</small></div>
+            </dl>
+
+            <TrendPanel trend={plan.trend_scout} disagreements={plan.disagreements} />
+
+            <h2>Recommended creators</h2>
+            {plan.creators.length === 0 && <p className="card">{plan.warnings[0]}</p>}
+            <div className="creators">
+              {plan.creators.map((c) => (
+                <CreatorCard key={c.alias} creator={c} scale={scale} active={focus === c.alias} isNew={changes?.added.includes(c.alias)}
+                  compared={compare.includes(c.alias)} onOpen={setOpen} onCompare={toggleCompare} />
+              ))}
+            </div>
+
+            {compared.length === 2 && (
+              <section className="card">
+                <h2>Side by side</h2>
+                <table>
+                  <thead><tr><th />{compared.map((c) => <th key={c.alias}>{c.alias}</th>)}</tr></thead>
+                  <tbody>
+                    {[["Expected views", (c) => views(c.expected_views)], ["Low end", (c) => views(c.views_low_80)],
+                      ["Simulated fee", (c) => inr(c.simulated_price)], ["Views per ₹1,000", (c) => Math.round((c.expected_views / c.simulated_price) * 1000).toLocaleString("en-IN")],
+                      ["Content match", (c) => c.content_match], ["Review risk", (c) => c.review_risk]].map(([label, get]) => (
+                      <tr key={label}><th>{label}</th>{compared.map((c) => <td key={c.alias}>{get(c)}</td>)}</tr>
+                    ))}
+                  </tbody>
+                </table>
+              </section>
+            )}
+
+            {plan.given_up.length > 0 && (
+              <details className="card">
+                <summary>What was given up</summary>
+                <ul className="given">
+                  {plan.given_up.map((c) => (
+                    <li key={c.alias}>
+                      <div><b>{c.alias}</b> <span className="muted">{views(c.expected_views)} views · {inr(c.simulated_price)}</span><p>{c.reason}</p></div>
+                      <button className="link" onClick={() => setOpen(c)}>Evidence</button>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+
+            <section className="card">
+              <h2>What could prove this plan wrong</h2>
+              <ul className="plain">{plan.warnings.map((w) => <li key={w}>{w}</li>)}</ul>
+            </section>
+
+            {plan.creators.length > 0 && (
+              <section className="card approve">
+                {approval === "approved" ? (
+                  <>
+                    <p><Check size={18} /><b>Plan approved.</b> {inr(plan.total_spend)} across {plan.creators_selected} creators.</p>
+                    <button className="secondary" onClick={() => download(plan)}><Download size={15} />Download CSV</button>
+                  </>
+                ) : approval === "confirm" ? (
+                  <>
+                    <p>Approve {inr(plan.total_spend)} across {plan.creators_selected} creators? Check any manual-review flags first. Nothing is sent to creators.</p>
+                    <div className="row">
+                      <button className="primary" onClick={() => setApproval("approved")}>Confirm approval</button>
+                      <button className="secondary" onClick={() => setApproval(null)}>Keep editing</button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <p>Happy with it? Approve to lock this version and export it.</p>
+                    <button className="primary" onClick={() => setApproval("confirm")}>Approve plan</button>
+                  </>
+                )}
+              </section>
+            )}
+          </div>
+
+          <section className={`copilot ${chatOpen ? "open" : ""}`} aria-label="Campaign Copilot">
+            <header>
+              <h2>Ask the Copilot</h2>
+              <button className="icon-button mobile-only" onClick={() => setChatOpen(false)} aria-label="Close Copilot"><X size={18} /></button>
+            </header>
+            <Copilot messages={messages} busy={busy} onAsk={ask} />
+          </section>
+          {!chatOpen && <button className="fab mobile-only" onClick={() => setChatOpen(true)}><MessageCircle size={18} />Ask the Copilot</button>}
+        </main>
+      )}
+
+      {open && (
+        <Drawer title={open.alias} onClose={closeDrawer}>
+          <Evidence creator={open} scale={scale} inPlan={plan.creators.some((c) => c.alias === open.alias)} onAsk={ask} />
+        </Drawer>
+      )}
+      {showValidation && <Drawer title="Model validation" onClose={closeDrawer}><Validation info={info} /></Drawer>}
+    </>
+  );
 }
-export default App;

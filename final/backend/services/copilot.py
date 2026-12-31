@@ -1,77 +1,198 @@
-"""Grounded conversational copilot. Deterministic actions work without an LLM key."""
+"""Campaign Copilot: turns a message into a deterministic action on the plan.
+
+Every number in a reply is read from a freshly built plan."""
 import re
-from services.planner import build_plan
 
-LAKH = 100000
+from services import llm
+from services.nlu import find_creator_limit, find_money, find_preference
+from services.planner import build_plan, card, score, select, why_not
 
-def _money(text):
-    t=text.lower().replace(",","")
-    m=re.search(r'(?:₹|rs\.?\s*)?(\d+(?:\.\d+)?)\s*(lakh|lac|l)?', t)
-    if not m: return None
-    value=float(m.group(1)); unit=m.group(2)
-    if unit in {"lakh","lac","l"}: value*=LAKH
-    # Only treat bare numbers as budgets if reasonably large.
-    if not unit and value < 10000: return None
-    return int(value)
+HELP = ("I can change the budget, make the plan safer, maximise reach or content match, replace or remove "
+        "a creator, exclude a category, explain any pick, compare two, and show what changed.")
 
-def _find_creator(plan, message):
-    q=message.lower()
-    allc=plan["creators"]+plan["excluded_creators"]
-    matches=[c for c in allc if c["creator_name"].lower() in q or c["channel_id"].lower() in q]
-    if matches: return matches[0], any(x["channel_id"]==matches[0]["channel_id"] for x in plan["creators"])
-    # fuzzy token containment for names with punctuation
-    for c in allc:
-        tokens=[x for x in re.findall(r'[a-z0-9]+',c["creator_name"].lower()) if len(x)>2]
-        if tokens and all(x in q for x in tokens):
-            return c, any(x["channel_id"]==c["channel_id"] for x in plan["creators"])
-    return None, False
 
-def answer(store, message, goal, budget, max_creators, preference="balanced"):
-    text=message.strip(); low=text.lower()
-    current=build_plan(store, goal, budget, max_creators, preference)
+def rupees(n):
+    return f"₹{n:,.0f}"
 
-    new_budget=_money(text)
-    if new_budget and any(k in low for k in ["budget","cut","reduce","increase","make it","replan","spend"]):
-        updated=build_plan(store, goal, new_budget, max_creators, preference)
-        return {"reply":f"I rebuilt the plan at ₹{new_budget:,.0f}. It now allocates ₹{updated['total_spend']:,.0f} across {updated['creators_selected']} creators for about {updated['expected_total_views']:,} expected views.","action":"replan_budget","updated_plan":updated,"preference":preference,"budget":new_budget}
 
-    if any(k in low for k in ["safer","safe plan","less risk","conservative"]):
-        updated=build_plan(store, goal, budget, max_creators, "safer")
-        return {"reply":f"I rebuilt the portfolio with a more conservative weighting: lower-bound performance and review risk matter more. The new plan selects {updated['creators_selected']} creators with {updated['expected_total_views']:,} expected views.","action":"replan_safer","updated_plan":updated,"preference":"safer","budget":round(budget)}
-    if any(k in low for k in ["maximize reach","maximise reach","more reach","reach first","highest reach"]):
-        updated=build_plan(store, goal, budget, max_creators, "reach")
-        return {"reply":f"I shifted the decision engine toward reach. The updated plan targets about {updated['expected_total_views']:,} expected views while staying within budget.","action":"replan_reach","updated_plan":updated,"preference":"reach","budget":round(budget)}
-    if any(k in low for k in ["strong fit","brand fit","prioritize fit","prioritise fit"]):
-        updated=build_plan(store, goal, budget, max_creators, "fit")
-        return {"reply":f"I increased the weight on campaign fit and rebuilt the plan. {sum(c['brand_fit']=='Strong' for c in updated['creators'])} of {updated['creators_selected']} selected creators are now strong-fit candidates.","action":"replan_fit","updated_plan":updated,"preference":"fit","budget":round(budget)}
+def mentioned(text, table):
+    """Creator numbers in the message, as table positions."""
+    numbers = []
+    for group in re.findall(r"creators?\s*#?\s*(\d{1,3}(?:\s*(?:,|and|vs\.?|or|with)\s*(?:creator\s*)?#?\d{1,3})*)",
+                            text, re.I):
+        numbers += [int(n) for n in re.findall(r"\d+", group)]
+    positions = {a: i for i, a in enumerate(table.alias)}
+    return [positions[a] for a in (f"Creator {n:03d}" for n in numbers) if a in positions], numbers
 
-    creator, selected=_find_creator(current,text)
-    if creator:
-        if selected:
-            reply=(f"{creator['creator_name']} was selected because the creator combines {creator['brand_fit'].lower()} campaign fit, {creator['review_risk'].lower()} review risk, about {creator['expected_views']:,} expected views, and a simulated fee of ₹{creator['simulated_price']:,.0f}. ")
-            if "views_low_80" in creator: reply+=f"The calibrated creator-level 80% range is {creator['views_low_80']:,}–{creator['views_high_80']:,} views."
-        else:
-            reply=f"{creator['creator_name']} was not selected in this portfolio. {creator['reason']} The creator has {creator['brand_fit'].lower()} fit, {creator['review_risk'].lower()} review risk, about {creator['expected_views']:,} expected views, and a simulated fee of ₹{creator['simulated_price']:,.0f}."
-        return {"reply":reply,"action":"explain_creator","updated_plan":None,"preference":preference,"budget":round(budget)}
 
-    if "trend" in low or "growing" in low or "declining" in low:
-        signals=current["trend_scout"]["signals"]
-        if signals:
-            s=signals[0]; reply=f"Trend Scout's strongest campaign signal is {s['topic'].title()} ({s['direction']}). Current topic share is {s['current_share']}% and the short-term forecast is {s['forecast_share']}%, a {s['change_pp']:+.2f} percentage-point change."
-        else: reply="Trend Scout does not have enough historical evidence for the campaign terms to make a reliable directional call."
-        return {"reply":reply,"action":"explain_trend","updated_plan":None,"preference":preference,"budget":round(budget)}
+def diff(before, after):
+    old, new = {c["alias"] for c in before["creators"]}, {c["alias"] for c in after["creators"]}
+    return {"added": sorted(new - old), "removed": sorted(old - new), "kept": sorted(old & new),
+            "spend_delta": after["total_spend"] - before["total_spend"],
+            "views_delta": after["expected_total_views"] - before["expected_total_views"]}
 
-    if "best value" in low or "value for money" in low or "best creator" in low:
-        c=max(current["creators"],key=lambda x:x["value_per_rupee"])
-        reply=f"On the current decision score, {c['creator_name']} offers the strongest campaign-adjusted value per rupee among selected creators. It has {c['brand_fit'].lower()} fit, {c['review_risk'].lower()} review risk, {c['expected_views']:,} expected views, and a simulated fee of ₹{c['simulated_price']:,.0f}."
-        return {"reply":reply,"action":"answer","updated_plan":None,"preference":preference,"budget":round(budget)}
 
-    if "prediction range" in low or "uncertainty" in low or "80%" in low:
-        return {"reply":"The range shown on each creator card is a calibrated creator-level 80% prediction interval. It communicates uncertainty around that creator's expected next-post views. We intentionally do not add individual upper bounds together and call that a calibrated portfolio forecast.","action":"answer","updated_plan":None,"preference":preference,"budget":round(budget)}
+def describe(change):
+    parts = []
+    if change["added"]:
+        parts.append("added " + ", ".join(change["added"]))
+    if change["removed"]:
+        parts.append("removed " + ", ".join(change["removed"]))
+    if not parts:
+        parts.append("the same creators")
+    summary = "; ".join(parts)
+    return (f"{summary[0].upper()}{summary[1:]}. Expected views {change['views_delta']:+,}, "
+            f"spend {'+' if change['spend_delta'] >= 0 else '-'}{rupees(abs(change['spend_delta']))}.")
 
-    if "why" in low and "portfolio" in low:
-        strong=sum(c["brand_fit"]=="Strong" for c in current["creators"]); lowrisk=sum(c["review_risk"]=="Low" for c in current["creators"])
-        reply=f"This portfolio uses ₹{current['total_spend']:,.0f} of the ₹{current['budget']:,.0f} budget across {current['creators_selected']} creators, targeting about {current['expected_total_views']:,} expected views. {strong} creators are strong-fit and {lowrisk} have low review risk; high-risk creators are held out of automatic selection."
-        return {"reply":reply,"action":"answer","updated_plan":None,"preference":preference,"budget":round(budget)}
 
-    return {"reply":"I can answer questions grounded in this campaign, explain selected or excluded creators, summarize trends, identify value, explain uncertainty, or rebuild the plan for a different budget, safer risk profile, reach-first strategy, or stronger campaign fit. Try asking in your own words.","action":"help","updated_plan":None,"preference":preference,"budget":round(budget)}
+def reply(text, action="answer", **extra):
+    return {"reply": text, "action": action, "plan": None, "changes": None, **extra}
+
+
+def replan(store, before, state, lead):
+    after = build_plan(store, state)
+    change = diff(before, after)
+    body = (f"{lead} {describe(change)}" if after["creators"] else f"{lead} {after['warnings'][0]}")
+    return reply(body, "replan", plan=after, changes=change)
+
+
+def new_budget(low, current):
+    percent = re.search(r"by\s*(\d+(?:\.\d+)?)\s*(%|percent)", low)
+    down = bool(re.search(r"\b(cut|reduce|lower|decrease|less|drop|slash)", low))
+    up = bool(re.search(r"\b(increase|raise|add|more|extra|boost|up)\b", low))
+    if re.search(r"\bhalve|\bby half|\bin half", low):
+        return current / 2
+    if re.search(r"\bdouble\b", low):
+        return current * 2
+    if percent and (up or down):
+        return current * (1 + (-1 if down else 1) * float(percent[1]) / 100)
+    money = find_money(low)
+    if not money:
+        return None
+    amount = money[0]
+    relative = re.search(r"\bby\b|\bmore\b|\bextra\b|^\s*add\b", low) and not re.search(r"\bto\b", low)
+    if relative and (up or down):
+        return current - amount if down else current + amount
+    return amount if re.search(r"budget|cut|reduce|increase|spend|make it|replan|have|had|₹|lakh|crore", low) else None
+
+
+def answer(store, message, state, previous=None, _rewritten=False):
+    low = message.lower().strip()
+    before = build_plan(store, state)
+    table, _, trend = score(store, state)
+    ids, numbers = mentioned(low, table)
+    selected = {c["alias"]: c for c in before["creators"]}
+    hypothetical = bool(re.match(r"\s*what if\b", low))
+    question = not hypothetical and bool(re.match(r"\s*(why|what|which|how|is|are|does|explain|compare|who)\b", low))
+
+    if re.search(r"what('s| has)? changed|difference|previous plan", low):
+        if not previous:
+            return reply("Nothing has changed yet. This is your first plan.")
+        change = diff(build_plan(store, previous, with_stability=False), before)
+        return reply(f"Since the previous plan: {describe(change)}", changes=change)
+    if re.match(r"\s*(approve|looks good|go ahead|lock)", low):
+        return reply("Ready to approve. Review the summary, then confirm.", "approve")
+    if numbers and not ids:
+        return reply(f"There's no creator with that number. Try one in the plan, such as "
+                     f"{next(iter(selected), 'Creator 001')}.")
+
+    if ids and re.search(r"\b(replace|swap|remove|drop|exclude|without)\b", low) and not question:
+        out = [table.alias.iat[i] for i in ids]
+        updated = {**state, "excluded": sorted(set(state["excluded"]) | set(out))}
+        updated["pinned"] = [a for a in selected if a not in out]
+        if re.search(r"safer|low[- ]risk", low):
+            updated["preference"] = "safer"
+        return replan(store, before, updated, f"Replaced {', '.join(out)} and kept the other picks.")
+
+    if len(ids) >= 2:
+        a, b = (card(store, table, i, state) for i in ids[:2])
+        lines = [f"{c['alias']}: {c['expected_views']:,} expected views, {rupees(c['simulated_price'])} simulated fee, "
+                 f"{c['content_match'].lower()} content match, {c['review_risk'].lower()} review risk" for c in (a, b)]
+        return reply(". ".join(lines) + ".", compare=[a["alias"], b["alias"]])
+
+    if ids:
+        i = ids[0]
+        c = selected.get(table.alias.iat[i]) or card(store, table, i, state)
+        evidence = ", ".join(c["evidence_terms"]) or "none"
+        facts = (f"Expected {c['expected_views']:,} views (80% range {c['views_low_80']:,} to {c['views_high_80']:,}) "
+                 f"for a simulated {rupees(c['simulated_price'])}. Content evidence: {evidence}. "
+                 f"Review risk: {c['review_risk'].lower()}.")
+        if c["alias"] in selected:
+            extra = f" Main doubt: {c['doubts'][-1]}"
+            return reply(f"{c['alias']} is in the plan. {facts}{extra}", focus=c["alias"])
+        return reply(f"{c['alias']} is not in the plan. {why_not(table, state, i)} {facts}", focus=c["alias"])
+
+    budget = new_budget(low, state["budget"])
+    if budget is not None and not question:
+        if budget < 1 or budget > 1e10:
+            return reply("That would leave no usable budget. Give me an amount such as ₹6 lakh.")
+        return replan(store, before, {**state, "budget": round(budget), "pinned": []},
+                      f"Budget is now {rupees(budget)}.")
+
+    limit = find_creator_limit(low)
+    if limit and not question:
+        return replan(store, before, {**state, "max_creators": limit, "pinned": []}, f"Limited to {limit} creators.")
+
+    categories = [c for c in table.category.unique()
+                  if re.search(rf"\b{re.escape(c.split(' ')[0].lower())}\b", low)]
+    if categories and re.search(r"\b(no|not|without|exclude|remove|drop|avoid)\b", low):
+        updated = {**state, "excluded_categories": sorted(set(state["excluded_categories"]) | set(categories)),
+                   "pinned": []}
+        if not any(c["category"] in categories for c in before["creators"]):
+            lead = f"The plan had no {', '.join(categories)} creators. I'll keep them out from now on."
+            return reply(lead, "replan", plan=build_plan(store, updated), changes=diff(before, before))
+        return replan(store, before, updated, f"Excluded {', '.join(categories)}.")
+
+    creators = before["creators"]
+    if re.search(r"downside|riskiest|most risk|biggest risk", low) and creators:
+        c = max(creators, key=lambda x: x["expected_views"] - x["views_low_80"])
+        return reply(f"{c['alias']} puts the most views at stake: expected {c['expected_views']:,}, but the low end "
+                     f"is {c['views_low_80']:,}. Ask me to replace it if that is too much.", focus=c["alias"])
+    if re.search(r"best value|value for money|best creator|most efficient", low) and creators:
+        c = max(creators, key=lambda x: x["expected_views"] / x["simulated_price"])
+        return reply(f"{c['alias']} gives the most expected views per rupee: {c['expected_views']:,} for a simulated "
+                     f"{rupees(c['simulated_price'])}. Content match: {c['content_match'].lower()}.", focus=c["alias"])
+    if re.search(r"trend|growing|declining|momentum", low):
+        if not trend["signals"]:
+            return reply("Trend Scout has too little history for these topics, so trends did not affect the plan.")
+        s = trend["signals"][0]
+        return reply(f"'{s['topic']}' is {s['direction'].lower()}: {s['current_share']}% of posts now, "
+                     f"{s['forecast_share']}% forecast ({s['change_pp']:+.2f} points). This is a "
+                     f"{s['confidence'].lower()} signal, so it can move a creator's value by at most 10%.")
+    if re.search(r"range|uncertain|80 ?%|confidence|interval", low):
+        return reply("For one creator, about 80% of real results fell inside this kind of range on later posts. "
+                     "The range is wide. Adding up creators' highs or lows does not give an 80% range for the campaign.")
+    if re.search(r"wrong|fail|doubt|risks? (of|to|in) (this|the) plan", low):
+        return reply(" ".join(before["warnings"]))
+    if re.search(r"give(n)? up|trade[- ]?off|left out|alternatives", low):
+        if not before["given_up"]:
+            return reply("No other relevant creators were left out.")
+        g = before["given_up"][0]
+        return reply(f"The largest one left out is {g['alias']} with {g['expected_views']:,} expected views. {g['reason']}")
+    if re.search(r"why.*(plan|portfolio|these|safe|this mix)|explain (the|this) (plan|portfolio)", low):
+        low_risk = sum(c["review_risk"] == "Low" for c in creators)
+        return reply(f"These {len(creators)} creators give the highest adjusted views the optimiser found within "
+                     f"{rupees(state['budget'])}. They use {rupees(before['total_spend'])} for "
+                     f"{before['expected_total_views']:,} expected views; {low_risk} of {len(creators)} are low review risk.")
+
+    preference = find_preference(low)
+    negated = bool(re.search(r"\b(don't|dont|do not|not|no need to|stop)\b", low))
+    if preference and negated and not question:
+        return reply("Understood, I've left the plan as it is.")
+    if preference == "safer" and re.match(r"\s*(is|are)\b", low):
+        unsure = [c["alias"] for c in creators if c["review_risk"] != "Low"]
+        flags = f"{', '.join(unsure)} needs a review check." if unsure else "All picks are low review risk."
+        return reply(f"{flags} The ranges are still wide, so no pick is guaranteed. Ask for a safer plan to "
+                     "cap each creator at 25% of budget.")
+    if preference and not question:
+        names = {"safer": "Safer plan: low review risk only, no creator above 25% of budget.",
+                 "reach": "Reach first: views now count for more than content match.",
+                 "fit": "Content match first: only creators with clear content evidence.",
+                 "balanced": "Back to the balanced plan."}
+        return replan(store, before, {**state, "preference": preference, "pinned": []}, names[preference])
+
+    if not _rewritten:
+        command = llm.rewrite_command(message)
+        if command:
+            return answer(store, command, state, previous, _rewritten=True)
+    return reply(HELP, "help")

@@ -1,41 +1,74 @@
 """Spend It Right API."""
-import math, sys
+import sys
 from pathlib import Path
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fastapi import FastAPI, HTTPException, Request
+
+from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from config import ALLOWED_ORIGINS, MAX_CREATORS_LIMIT, MAX_GOAL_LENGTH
-from schemas import CampaignPlan, CampaignRequest, CopilotRequest, CopilotResponse, Health, ModelInfo
-from services import influencer
-from services.copilot import answer as copilot_answer
+
+from config import ALLOWED_ORIGINS, DEFAULT_MAX_CREATORS
+from schemas import BriefRequest, CopilotRequest, PlanState
+from services import copilot, influencer, llm
+from services.auditor import understand
+from services.nlu import parse_brief
 from services.planner import build_plan
 from services.store import get_store
-store=get_store()
-app=FastAPI(title="Spend It Right API",description="AI-native creator campaign planning backend",version="2.0")
-app.add_middleware(CORSMiddleware,allow_origins=ALLOWED_ORIGINS,allow_credentials=True,allow_methods=["*"],allow_headers=["*"])
+
+store = get_store()
+app = FastAPI(title="Spend It Right API", version="3.0")
+app.add_middleware(CORSMiddleware, allow_origins=ALLOWED_ORIGINS,
+                   allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
+
+
 @app.exception_handler(RequestValidationError)
-async def validation_error(request:Request,exc:RequestValidationError):
-    detail=[{"loc":list(e["loc"]),"msg":e["msg"],"type":e["type"]} for e in exc.errors()]
-    return JSONResponse(status_code=422,content={"detail":detail})
+async def invalid(_: Request, exc: RequestValidationError):
+    return JSONResponse(status_code=422, content={"detail": [
+        {"loc": list(e["loc"]), "msg": e["msg"]} for e in exc.errors()]})
+
+
 @app.get("/")
-def home(): return {"status":"Spend It Right backend running","version":"2.0"}
-@app.get("/health",response_model=Health)
-def health(): return influencer.health(store)
-@app.get("/model-info",response_model=ModelInfo)
-def model_info(): return influencer.model_info(store)
-def _reject(m): raise HTTPException(status_code=400,detail=m)
-def _validate(goal,budget,max_creators):
-    if not goal.strip(): _reject("Campaign goal cannot be empty.")
-    if len(goal)>MAX_GOAL_LENGTH:_reject(f"Campaign goal must be {MAX_GOAL_LENGTH} characters or fewer.")
-    if budget<=0 or not math.isfinite(float(budget)):_reject("Budget must be a positive finite number.")
-    if max_creators<=0 or max_creators>MAX_CREATORS_LIMIT:_reject(f"max_creators must be between 1 and {MAX_CREATORS_LIMIT}.")
-@app.post("/campaign/plan",response_model=CampaignPlan)
-def create_campaign_plan(request:CampaignRequest):
-    _validate(request.goal,request.budget,request.max_creators)
-    return build_plan(store,request.goal.strip(),float(request.budget),int(request.max_creators),request.preference)
-@app.post("/copilot",response_model=CopilotResponse)
-def copilot(request:CopilotRequest):
-    _validate(request.goal,request.budget,request.max_creators)
-    return copilot_answer(store,request.message,request.goal.strip(),float(request.budget),int(request.max_creators),request.preference)
+def home():
+    return {"status": "Spend It Right backend running", "version": "3.0"}
+
+
+@app.get("/health")
+def health():
+    return {"status": "healthy", "creators_loaded": len(store.candidates),
+            "prediction_source": store.prediction_source, "language_model": llm.enabled()}
+
+
+@app.get("/model-info")
+def model_info():
+    return influencer.model_info(store)
+
+
+@app.post("/campaign/from-brief")
+def from_brief(request: BriefRequest):
+    """Plan from a sentence. Asks only when the answer would change the plan."""
+    parsed = parse_brief(request.brief)
+    intent = understand(parsed["goal"], store.vocabulary)
+    extra = [] if intent["concepts"] else llm.product_terms(parsed["goal"], store.vocabulary)
+    if not intent["product"] and not extra:
+        return {"status": "needs_info", "question": "What product or category is this campaign for?",
+                "options": ["Sunscreen", "Mobile game", "Laptop", "Running shoes"], "append": " Product: "}
+    if not parsed["budget"]:
+        return {"status": "needs_info", "question": "What budget should I plan within?",
+                "options": ["₹6 lakh", "₹10 lakh", "₹25 lakh"], "append": " Budget "}
+    state = PlanState(goal=parsed["goal"], budget=parsed["budget"], preference=parsed["preference"],
+                      max_creators=parsed["max_creators"] or DEFAULT_MAX_CREATORS,
+                      extra_terms=extra).model_dump()
+    return {"status": "ok", "plan": build_plan(store, state)}
+
+
+@app.post("/campaign/plan")
+def plan(state: PlanState):
+    return build_plan(store, state.model_dump())
+
+
+@app.post("/copilot")
+def ask(request: CopilotRequest):
+    previous = request.previous.model_dump() if request.previous else None
+    return copilot.answer(store, request.message, request.state.model_dump(), previous)

@@ -1,117 +1,40 @@
-"""Trend Scout: topic share forecasting from historical content."""
-
-import re
-
+"""Trend Scout: short linear forecast of a topic's share of posts."""
 import numpy as np
-from sklearn.feature_extraction.text import ENGLISH_STOP_WORDS
-from sklearn.linear_model import LinearRegression
-
-from services.store import Store
-
-CUSTOM_NOISE = {
-    "launch",
-    "campaign",
-    "product",
-    "brand",
-    "target",
-    "audience",
-    "people",
-    "students",
-    "players",
-    "young",
-    "new",
-    "best",
-    "for",
-}
-
-STOP_WORDS = set(ENGLISH_STOP_WORDS).union(CUSTOM_NOISE)
 
 
-def extract_campaign_topics(goal: str, max_topics: int = 5):
-    words = re.findall(r"\b[a-zA-Z][a-zA-Z0-9]+\b", goal.lower())
-
-    topics = []
-    for word in words:
-        if word not in STOP_WORDS and len(word) >= 3 and word not in topics:
-            topics.append(word)
-
-    return topics[:max_topics]
-
-
-def forecast_single_topic(store: Store, topic: str):
-    history = store.trend_history
-
-    has_topic = (
-        history["content_text"]
-        .str.contains(topic, case=False, regex=False)
-        .astype(int)
-    )
-
-    monthly = (
-        history[["month"]]
-        .assign(has_topic=has_topic)
-        .groupby("month")
-        .agg(total_posts=("has_topic", "size"), topic_posts=("has_topic", "sum"))
-        .reset_index()
-        .sort_values("month")
-    )
-    monthly["topic_share"] = monthly["topic_posts"] / monthly["total_posts"]
-
-    total_mentions = int(monthly["topic_posts"].sum())
-
-    # Not enough evidence
-    if total_mentions < 10:
-        return {
-            "topic": topic,
-            "direction": "Insufficient data",
-            "mentions": total_mentions,
-            "current_share": None,
-            "forecast_share": None,
-            "change_pp": None,
-        }
-
-    recent_6 = monthly.tail(6).copy()
-
-    X = np.arange(len(recent_6)).reshape(-1, 1)
-    y = recent_6["topic_share"].to_numpy()
-
-    model = LinearRegression()
-    model.fit(X, y)
-
-    forecast_share = max(float(model.predict([[len(recent_6)]])[0]), 0)
-    current_share = float(recent_6["topic_share"].iloc[-1])
-    change_pp = (forecast_share - current_share) * 100
-
-    if change_pp > 0.20:
-        direction = "Growing"
-    elif change_pp < -0.20:
-        direction = "Declining"
-    else:
-        direction = "Stable"
-
+def forecast(store, topic: str):
+    rows = store.trend[store.trend.token == topic].set_index("month").topic_posts
+    months = store.month_totals
+    counts = rows.reindex(months.month, fill_value=0).to_numpy()
+    mentions = int(counts.sum())
+    if mentions < 15:
+        return None
+    share = counts / months.total_posts.to_numpy()
+    window = store.trend_config["regression_window_months"]
+    slope, intercept = np.polyfit(np.arange(window), share[-window:], 1)
+    current, predicted = share[-1], max(slope * window + intercept, 0)
+    change = (predicted - current) * 100
+    error = store.trend_config["evaluation_mae_pp"]
     return {
         "topic": topic,
-        "direction": direction,
-        "mentions": total_mentions,
-        "current_share": round(current_share * 100, 2),
-        "forecast_share": round(forecast_share * 100, 2),
-        "change_pp": round(change_pp, 2),
+        "direction": "Growing" if change > 0.2 else "Declining" if change < -0.2 else "Stable",
+        "confidence": "Clear" if abs(change) > error else "Weak",
+        # 0..1: how large the move is compared with the forecaster's usual error
+        "strength": round(min(abs(change) / error, 1.0), 2),
+        "mentions": mentions,
+        "current_share": round(float(current) * 100, 2),
+        "forecast_share": round(float(predicted) * 100, 2),
+        "change_pp": round(float(change), 2),
+        "history": [round(float(s) * 100, 2) for s in share],
     }
 
 
-def run_trend_scout(store: Store, goal: str):
-    topics = extract_campaign_topics(goal)
-    results = [forecast_single_topic(store, topic) for topic in topics]
-
-    # Prefer topics for which there is evidence
-    valid = [r for r in results if r["direction"] != "Insufficient data"]
-    valid.sort(
-        key=lambda item: (
-            item["direction"] == "Growing",
-            item["change_pp"],
-            item["mentions"],
-        ),
-        reverse=True,
-    )
-
-    return {"topics_checked": topics, "signals": valid[:3]}
+def run_trend_scout(store, intent: dict) -> dict:
+    product = list(intent["product"])
+    topics = product + [a for a in intent["audience"] if a not in product]
+    signals = [s for s in (forecast(store, t) for t in topics) if s]
+    for s in signals:
+        s["role"] = "product" if s["topic"] in intent["product"] else "audience"
+    signals.sort(key=lambda s: (s["role"] == "product", s["strength"] * min(s["mentions"] / 100, 1)),
+                 reverse=True)
+    return {"topics_checked": topics, "signals": signals[:4]}
