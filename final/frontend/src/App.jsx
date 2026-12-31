@@ -125,7 +125,7 @@ export default function App() {
 
       {plan && (
         <main className="workspace">
-          <div className="results" key={JSON.stringify(plan.state)}>
+          <div className="results" key={JSON.stringify(plan.state)}></div>
             <div>
               <p className="muted">{PREFERENCES[plan.state.preference]} plan · {inr(plan.budget)} · data as of {plan.data_as_of}</p>
               <h1>{plan.state.goal}</h1>
