@@ -168,3 +168,225 @@ summary { cursor: pointer; font-weight: 700; min-height: 32px; }
   .brand { font-size: 17px; }
   .topbar { padding: 0 12px; }
 }
+
+
+/* ---- Dense decision workspace: horizontal, scan-first layout ---- */
+.workspace {
+  display: block;
+  max-width: 1440px;
+  padding: 22px 24px 48px;
+}
+.results { gap: 14px; }
+.results > div:first-child {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 20px;
+}
+.stats { gap: 10px; }
+.stats > div { padding: 12px 14px; }
+.stats dd { font-size: 23px; }
+
+.decision-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.72fr) minmax(330px, .78fr);
+  gap: 16px;
+  align-items: start;
+}
+.portfolio-pane { min-width: 0; }
+.section-heading {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  align-items: end;
+  margin: 2px 0 10px;
+}
+.eyebrow {
+  color: var(--green);
+  font-size: 11px;
+  line-height: 1.2;
+  font-weight: 800;
+  letter-spacing: .11em;
+  text-transform: uppercase;
+  margin-bottom: 3px;
+}
+.portfolio-note {
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.creators.compact {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+.creators.compact .creator {
+  display: grid;
+  grid-template-columns: minmax(150px, .9fr) minmax(280px, 1.35fr) minmax(230px, 1.2fr);
+  grid-template-areas:
+    "identity figures badges"
+    "identity range actions";
+  gap: 8px 18px;
+  align-items: center;
+  padding: 13px 15px;
+  border-radius: 14px;
+}
+.creators.compact .creator header {
+  grid-area: identity;
+  align-self: stretch;
+  align-content: center;
+  gap: 4px;
+  padding-right: 12px;
+  border-right: 1px solid var(--line);
+}
+.creators.compact .creator header .badges { display: none; }
+.creators.compact .creator .figures { grid-area: figures; gap: 10px; }
+.creators.compact .creator .figures dd { font-size: 16px; }
+.creators.compact .creator .badges { grid-area: badges; justify-content: flex-end; }
+.creators.compact .creator > .range { grid-area: range; }
+.creators.compact .creator footer {
+  grid-area: actions;
+  justify-content: flex-end;
+  gap: 14px;
+  border: 0;
+  padding: 0;
+}
+.creators.compact .creator footer .check { min-height: 34px; }
+.creators.compact .creator footer .link { min-height: 34px; }
+.creators.compact .range-text span:nth-child(2) { font-size: 11px; }
+
+.intelligence-rail {
+  position: sticky;
+  top: 78px;
+  display: grid;
+  gap: 10px;
+  max-height: calc(100vh - 94px);
+  min-width: 0;
+}
+.rail-stack {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.rail-stack > .card:first-child {
+  grid-column: 1 / -1;
+  padding: 14px;
+}
+.rail-stack > .card { padding: 13px; border-radius: 14px; }
+.rail-stack h2 { font-size: 16px; }
+.rail-stack .signals { margin-top: 5px; }
+.rail-stack .signals li {
+  grid-template-columns: minmax(85px, .75fr) 70px minmax(120px, 1.1fr);
+  gap: 8px;
+  padding: 7px 0;
+}
+.rail-stack .spark { width: 70px; }
+.rail-stack .direction { font-size: 12px; }
+.rail-stack .direction .muted { font-size: 11px; }
+.rail-stack .sub { margin-top: 9px; }
+.rail-stack .plain { font-size: 12px; }
+
+.compact-detail summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+.compact-detail summary span {
+  display: inline-grid;
+  place-items: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--green-soft);
+  color: var(--green-dark);
+  font-size: 11px;
+}
+.compact-detail .given li { padding: 7px 0; }
+.compact-detail .given p { margin: 0; }
+.compact-detail .link { min-height: 30px; font-size: 12px; }
+
+.compact-approve {
+  grid-column: 1 / -1;
+  padding: 12px 13px !important;
+}
+.compact-approve .primary,
+.compact-approve .secondary { min-height: 38px; padding: 0 13px; font-size: 12px; }
+
+.copilot.embedded {
+  position: static;
+  height: min(42vh, 380px);
+  min-height: 300px;
+  padding: 12px;
+  border-radius: 14px;
+  box-shadow: 0 12px 30px rgba(40,55,45,.07);
+}
+.copilot.embedded > header { min-height: 42px; margin-bottom: 4px; }
+.copilot.embedded .chat-log { padding-right: 3px; }
+.copilot.embedded .bubble { padding: 8px 10px; font-size: 12px; }
+.copilot.embedded .quick {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+.copilot.embedded .quick button {
+  white-space: nowrap;
+  min-height: 31px;
+  padding: 0 10px;
+  font-size: 11px;
+}
+.copilot.embedded .chat input { min-height: 40px; font-size: 14px; }
+.copilot.embedded .chat form button { width: 40px; }
+
+.comparison-card { margin-top: 10px; padding: 15px; }
+.comparison-card table { margin-top: 4px; }
+
+@media (max-width: 1180px) {
+  .decision-grid { grid-template-columns: minmax(0, 1.5fr) minmax(310px, .8fr); }
+  .creators.compact .creator {
+    grid-template-columns: minmax(130px, .75fr) minmax(240px, 1.25fr);
+    grid-template-areas:
+      "identity badges"
+      "figures figures"
+      "range actions";
+  }
+  .creators.compact .creator header { border-right: 0; padding-right: 0; }
+}
+
+@media (max-width: 960px) {
+  .workspace { display: block; padding: 18px 16px 96px; }
+  .decision-grid { grid-template-columns: 1fr; }
+  .intelligence-rail { position: static; display: block; max-height: none; }
+  .rail-stack { margin-top: 12px; }
+  .copilot.embedded {
+    display: none;
+    position: fixed;
+    inset: auto 0 0 0;
+    z-index: 30;
+    height: min(80dvh, 640px);
+    min-height: 0;
+    border-radius: 20px 20px 0 0;
+    box-shadow: 0 -18px 50px rgba(27,36,32,.25);
+  }
+  .copilot.embedded.open { display: flex; animation: rise .25s ease; }
+}
+
+@media (max-width: 700px) {
+  .creators.compact .creator {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .creators.compact .creator header { border: 0; }
+  .creators.compact .creator header .badges { display: flex; }
+  .creators.compact .creator > .badges { display: none; }
+  .creators.compact .creator footer { justify-content: space-between; }
+  .rail-stack { grid-template-columns: 1fr; }
+  .rail-stack > .card:first-child,
+  .compact-approve { grid-column: auto; }
+  .section-heading { align-items: start; }
+}
